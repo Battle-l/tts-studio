@@ -364,6 +364,14 @@
             </div>
           </div>
         </div>
+
+        <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <label style="margin:0;">🌐 网络链路：</label>
+          <select id="g-route-mode" onchange="saveState()" style="width:auto; min-width:260px;">
+            <option value="proxy">Cloudflare 中转（/api/gemini · 大陆免代理推荐）</option>
+            <option value="direct">浏览器直连 Google（已开代理 / 本地双击用）</option>
+          </select>
+        </div>
       </div>
 
       <!-- 模型与模式配置 -->
@@ -813,7 +821,7 @@ function loadState() {
 
 function saveState() {
   const formIds = [
-    "g-auto-failover", "g-model", "g-voice", "g-custom-voice", "g-style", "g-text",
+    "g-auto-failover", "g-route-mode", "g-model", "g-voice", "g-custom-voice", "g-style", "g-text",
     "g-sp1-name", "g-sp1-voice", "g-sp2-name", "g-sp2-voice",
     "d-proxy-url", "d-format", "d-speed", "d-loudness", "d-voice", "d-custom-voice",
     "d-emotion", "d-emotion-scale", "d-lang", "d-context", "d-text",
@@ -1256,17 +1264,25 @@ async function generateGoogle() {
       const keyObj = queue[i];
       setStatus("g-status", "info", `正在使用 [${keyObj.name}]（${keyObj.tier === "free" ? "免费" : "付费"}）生成语音...`);
 
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": keyObj.key
-          },
-          body: JSON.stringify(body)
-        }
-      );
+      const routeMode = document.getElementById("g-route-mode")?.value || "proxy";
+      const fetchUrl =
+        routeMode === "proxy"
+          ? "/api/gemini"
+          : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+      const reqHeaders = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": keyObj.key
+      };
+      if (routeMode === "proxy") reqHeaders["X-Gemini-Model"] = model;
+
+      const resp = await fetch(fetchUrl, {
+        method: "POST",
+        headers: reqHeaders,
+        body: JSON.stringify(body)
+      });
+
+      const cfColo = resp.headers.get("X-CF-Colo") || "";
 
       if (resp.status === 429 && i < queue.length - 1) {
         setStatus("g-status", "info", `[${keyObj.name}] 触发限流/免费额度用尽 (429)，正在自动切换到下一个 Key...`);
@@ -1275,7 +1291,10 @@ async function generateGoogle() {
 
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        const msg = data?.error?.message || `HTTP ${resp.status}`;
+        let msg = data?.error?.message || `HTTP ${resp.status}`;
+        if (/location is not supported/i.test(msg)) {
+          msg += `（当前 Cloudflare 分配的节点为 ${cfColo || "受限地区"}，Google 暂不支持该地区 IP；可稍等 Smart Placement 生效后重试，或开代理切「浏览器直连」）`;
+        }
         if ((resp.status === 429 || /quota|rate/i.test(msg)) && i < queue.length - 1) {
           lastErr = msg;
           continue;
@@ -1314,7 +1333,7 @@ async function generateGoogle() {
         blob
       });
 
-      setStatus("g-status", "ok", `✅ 生成成功！使用密钥：[${keyObj.name}]，大小 ${(finalBytes.length / 1024).toFixed(1)} KB`);
+      setStatus("g-status", "ok", `✅ 生成成功！密钥：[${keyObj.name}]${cfColo ? ` · CF节点：${cfColo}` : ""} · 大小 ${(finalBytes.length / 1024).toFixed(1)} KB`);
       return;
     }
     throw new Error(lastErr || "所有可用 Key 均已达到限额");
